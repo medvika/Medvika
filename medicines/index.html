@@ -587,6 +587,9 @@
     outline-offset: 3px;
 }
     </style>
+<style>
+.medguide-compare{background:#fff;border:1px solid #dce7e3;border-radius:16px;padding:22px;margin:0 0 24px;color:#173b32}.medguide-compare h2{margin:0 0 8px;font-size:1.35rem}.medguide-compare p{margin:8px 0;color:#465e56;font-size:.92rem}.compare-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.compare-button{font:inherit;font-size:.85rem;font-weight:650;background:white;color:#0b6156;border:1px solid #a4c5b9;border-radius:8px;padding:9px 12px;cursor:pointer}.compare-button:hover{background:#eef8f2}.compare-button:focus-visible{outline:3px solid #a06c19;outline-offset:2px}.compare-button[aria-pressed=true]{background:#0e685d;color:white;border-color:#0e685d}.compare-button:disabled{opacity:.55;cursor:not-allowed}.compare-scroll{overflow-x:auto;max-width:100%}.compare-table{border-collapse:collapse;width:100%;min-width:580px;table-layout:fixed;font-size:.88rem}.compare-table th,.compare-table td{text-align:left;vertical-align:top;padding:11px 9px;border-bottom:1px solid #e1e8e4;overflow-wrap:anywhere}.compare-table th:first-child{width:125px}.compare-table thead th{background:#eff7f2}.compare-status{font-weight:650}.compare-muted{color:#52665f}.compare-warning{border-left:3px solid #a86e16;padding-left:10px}.compare-select{margin:8px 0 0}.compare-card-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.compare-selected-list{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.compare-selected-list button{overflow-wrap:anywhere;max-width:100%}@media(max-width:600px){.medguide-compare{padding:15px}.compare-table{min-width:540px}}
+</style>
 </head>
 
 <body>
@@ -620,7 +623,7 @@
                 Medicine Information
             </span>
 
-            <h1>Find Medicine Information Easily</h1>
+            <h1>MedGuide — Find &amp; Compare Medicines</h1>
 
             <p class="hero-description">
                 Search medicine records by brand name, generic name,
@@ -684,6 +687,16 @@ composition, manufacturer or category.
 <main class="main-content">
     <div class="container">
 
+        <section class="medguide-compare" id="medicineComparison" aria-labelledby="comparisonTitle">
+            <h2 id="comparisonTitle">Compare medicine records</h2>
+            <p>Select up to four medicines from search results. Selections stay available while you search for another brand or generic name.</p>
+            <p class="compare-warning">A catalogue match is not proof of clinical equivalence, generic interchangeability or suitability. Never change a medicine without advice from your prescriber or pharmacist.</p>
+            <p id="compareCount" role="status" aria-live="polite">0 of 4 selected</p>
+            <div id="compareSelected" class="compare-selected-list"></div>
+            <div class="compare-actions"><button type="button" class="compare-button" id="compareClear" disabled>Clear selection</button></div>
+            <div id="compareOutput" class="compare-scroll" tabindex="0" aria-label="Medicine comparison table"></div>
+            <p>MRP is the catalogue pack price, not a live selling price. Availability, release type, route and clinical suitability are not verified by this tool.</p>
+        </section>
         <div class="results-header">
             <h2>Search Results</h2>
             <span id="resultCount"></span>
@@ -768,6 +781,104 @@ composition, manufacturer or category.
 
     let debounceTimer;
     let latestRequest = 0;
+    const selectedMedicines = new Map();
+    let visibleMedicines = [];
+    const compareOutput = document.getElementById("compareOutput");
+    const compareSelected = document.getElementById("compareSelected");
+    const compareCount = document.getElementById("compareCount");
+    const compareClear = document.getElementById("compareClear");
+    function recorded(value) {
+        return value == null ? "" : String(value).trim();
+    }
+    function normalized(value) {
+        const s = recorded(value).toLowerCase().replace(/\s+/g," ").trim();
+        return /^(?:n\/?a|none|null|unknown|not available|not specified|[-–—])$/i.test(s) ? "" : s;
+    }
+    function compareRecords(reference, item) {
+        const keys = ["composition","strength","dosage_form"];
+        if (keys.some(key => !normalized(reference[key]) || !normalized(item[key]))) {
+            return "Incomplete composition, strength or dosage-form data";
+        }
+        if (keys.some(key => normalized(reference[key]) !== normalized(item[key]))) {
+            return "Recorded composition, strength or dosage form differs";
+        }
+        if (reference.is_verified !== true || item.is_verified !== true) {
+            return "Recorded fields match; one or more records are unverified";
+        }
+        return "Recorded composition, strength and dosage form match; clinical equivalence not assessed";
+    }
+    function packComparison(reference,item) {
+        const a=normalized(reference.pack_size), b=normalized(item.pack_size);
+        if (!a || !b) return "Pack size missing";
+        return a===b ? "Same recorded pack size" : "Different recorded pack size";
+    }
+    function recordPrice(item) {
+        const raw=recorded(item.mrp);
+        const amount=Number(raw);
+        if (!raw || !Number.isFinite(amount) || amount<=0) return "Not available";
+        const currency=recorded(item.currency);
+        return (currency==="INR"?"₹":currency?currency+" ":"Currency unspecified: ")+amount.toFixed(2);
+    }
+    function appendCell(row, tag, value) {
+        const el=document.createElement(tag);
+        el.textContent=value;
+        if(tag==="th") el.scope="col";
+        row.appendChild(el);
+        return el;
+    }
+    function renderComparison() {
+        const records=[...selectedMedicines.values()];
+        compareCount.textContent=records.length+" of 4 selected";
+        compareClear.disabled=records.length===0;
+        compareSelected.replaceChildren();
+        compareOutput.replaceChildren();
+        records.forEach(item=>{
+            const b=document.createElement("button");
+            b.type="button"; b.className="compare-button";
+            b.textContent=(recorded(item.brand_name)||"Unnamed medicine")+" ×";
+            b.setAttribute("aria-label","Remove "+(recorded(item.brand_name)||"medicine")+" from comparison");
+            b.addEventListener("click",()=>{selectedMedicines.delete(String(item.id));renderComparison();});
+            compareSelected.appendChild(b);
+        });
+        if(records.length>=2){
+            const ref=records[0];
+            const table=document.createElement("table");table.className="compare-table";
+            const head=table.createTHead().insertRow();appendCell(head,"th","Catalogue field");
+            records.forEach((r,i)=>appendCell(head,"th",(recorded(r.brand_name)||"Unnamed medicine")+(i===0?" (reference)":"")));
+            const body=table.createTBody();
+            const fields=[["Generic name",r=>r.generic_name],["Composition",r=>r.composition],["Strength",r=>r.strength],["Dosage form",r=>r.dosage_form],["Pack size",r=>r.pack_size],["Manufacturer",r=>r.manufacturer_name],["MRP per pack",recordPrice],["Prescription status",r=>r.prescription_status],["Catalogue verification",r=>r.is_verified===true?"Marked verified in catalogue":"Not verified"],["Recorded field comparison",(r,i)=>i===0?"Reference record":compareRecords(ref,r)],["Pack comparison",(r,i)=>i===0?"Reference pack":packComparison(ref,r)]];
+            fields.forEach(([label,fn])=>{const row=body.insertRow();const header=appendCell(row,"th",label);header.scope="row";records.forEach((r,i)=>appendCell(row,"td",recorded(fn(r,i))||"Not available"));});
+            compareOutput.appendChild(table);
+        }else{
+            const p=document.createElement("p");p.textContent=records.length?"Select at least one more medicine to compare.":"Search for medicines and select Compare on the results.";compareOutput.appendChild(p);
+        }
+        document.querySelectorAll("[data-compare-index]").forEach(button=>{
+            const item=visibleMedicines[Number(button.dataset.compareIndex)];
+            const active=item&&selectedMedicines.has(String(item.id));
+            button.setAttribute("aria-pressed",active?"true":"false");
+            button.textContent=active?"Remove from comparison":"Compare";
+            button.disabled=!item||item.id==null||(!active&&records.length>=4);
+        });
+    }
+    compareClear.addEventListener("click",()=>{selectedMedicines.clear();renderComparison();});
+    results.addEventListener("click",event=>{
+        const button=event.target.closest("button[data-compare-index],button[data-related-index]");
+        if(!button||!results.contains(button))return;
+        if(button.hasAttribute("data-compare-index")){
+            const item=visibleMedicines[Number(button.dataset.compareIndex)];
+            if(!item||item.id==null)return;
+            const key=String(item.id);
+            if(selectedMedicines.has(key))selectedMedicines.delete(key);
+            else if(selectedMedicines.size<4)selectedMedicines.set(key,item);
+            renderComparison();
+        }else{
+            const item=visibleMedicines[Number(button.dataset.relatedIndex)];
+            const term=recorded(item?.generic_name)||recorded(item?.composition);
+            if(term.length<2)return;
+            searchInput.value=term;clearTimeout(debounceTimer);searchMedicines();
+        }
+    });
+    renderComparison();
 
     function escapeHtml(value) {
         const element = document.createElement("div");
@@ -842,6 +953,7 @@ composition, manufacturer or category.
     }
 
    function renderResults(data) {
+    visibleMedicines = data;
     const count = data.length;
 
     resultCount.textContent =
@@ -849,7 +961,7 @@ composition, manufacturer or category.
 
     results.innerHTML = `
         <div class="results-grid">
-            ${data.map((item) => `
+            ${data.map((item, index) => `
                 <article class="medicine-card">
 
                     <div class="medicine-card-top">
@@ -910,15 +1022,23 @@ composition, manufacturer or category.
                             </strong>
                         </div>
 
+                        <div class="detail full">
+                            <span>Manufacturer</span>
+                            <strong>${escapeHtml(item.manufacturer_name || "Not available")}</strong>
+                        </div>
                         <div class="detail">
-                            <span>MRP</span>
+                            <span>MRP per pack</span>
                             <strong class="price">
-                                ${formatPrice(item.mrp)}
+                                ${escapeHtml(recordPrice(item))}
                             </strong>
                         </div>
 
                     </div>
 
+                    <div class="compare-card-actions">
+                        <button type="button" class="compare-button" data-compare-index="${index}" aria-pressed="false">Compare</button>
+                        ${(recorded(item.generic_name)||recorded(item.composition)).length>=2?`<button type="button" class="compare-button" data-related-index="${index}">Search related records</button>`:""}
+                    </div>
                     ${item.slug ? `
                         <a
                             href="details.html?slug=${encodeURIComponent(item.slug)}"
@@ -933,6 +1053,7 @@ composition, manufacturer or category.
             `).join("")}
         </div>
     `;
+    renderComparison();
    }
 
     async function searchMedicines() {
@@ -948,12 +1069,11 @@ composition, manufacturer or category.
             `Hello Medvika, I need information about: ${value}`
         );
 
+    const requestId = ++latestRequest;
     if (value.length < 2) {
         showInitialState();
         return;
     }
-
-    const requestId = ++latestRequest;
 
     showLoading();
 
@@ -992,6 +1112,7 @@ composition, manufacturer or category.
         renderResults(data);
 
     } catch (error) {
+        if(requestId!==latestRequest)return;
         console.error(
             "Medicine search error:",
             error
@@ -1004,6 +1125,7 @@ composition, manufacturer or category.
     }
 
     function scheduleSearch() {
+        ++latestRequest;
         clearTimeout(debounceTimer);
 
         debounceTimer = setTimeout(
@@ -1024,6 +1146,8 @@ composition, manufacturer or category.
     );
 
     clearSearch.addEventListener("click", () => {
+        ++latestRequest;
+        clearTimeout(debounceTimer);
         searchInput.value = "";
         clearSearch.style.display = "none";
         searchInput.focus();
